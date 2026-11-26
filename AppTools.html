@@ -1225,7 +1225,8 @@
   }
 
   function rubricSame(x, y) {
-    return Number(x.maxScore || 0) === Number(y.maxScore || 0) && rubricText(x.rubric) === rubricText(y.rubric);
+    return Number(x.maxScore || 0) === Number(y.maxScore || 0) && rubricText(x.rubric) === rubricText(y.rubric) &&
+      (x.mode || '자동') === (y.mode || '자동');
   }
 
   // 묶음에서 화면에 처음 보여 줄 저장된 기준: 기준 과제 것, 없으면 묶음에서 먼저 저장된 과제 것.
@@ -1257,7 +1258,7 @@
     const a = group[0];
     const base = rubricBase(group);
     const edit = S.rubricEdits[a.key];
-    return edit || { maxScore: String(base.maxScore || a.maxPoints || ''), rubric: String(base.rubric || '') };
+    return edit || { maxScore: String(base.maxScore || a.maxPoints || ''), rubric: String(base.rubric || ''), mode: base.mode || '자동' };
   }
 
   // 저장한 기준과 다르거나, 묶음의 기준이 아직 맞춰지지 않았는데 내용이 있으면 저장할 수 있다.
@@ -1348,6 +1349,10 @@
         <p class="muted small" style="margin:6px 0 10px">${many ? `묶은 과제 ${group.length}개를 채점할 기준이에요. 저장하면 ${group.length}개 과제에 모두 같은 기준과 만점이 저장돼요.` : '이 과제를 채점할 기준이에요.'} AI는 여기에 저장한 기준으로만 채점해요. 평가 요소와 충족 개수별 점수처럼 점수를 정하는 방법까지 적어 주세요.</p>
         <label class="field"><span>만점</span>
           <input type="number" id="grading-max" class="length-input" style="width:96px" min="0" step="any" value="${esc(values.maxScore)}"></label>
+        <label class="field"><span>채점 방식</span>
+          <select id="grading-mode" style="width:auto">${['가점식', '감점식', '자동'].map(m =>
+            `<option value="${m}" ${m === (values.mode || '자동') ? 'selected' : ''}>${m === '자동' ? '자동 (기준을 보고 AI가 정함)' : m}</option>`).join('')}</select></label>
+        <p class="muted small" style="margin:-4px 0 10px">가점식을 권해요. AI는 글에 있는 것은 잘 찾지만 빠진 것은 놓치기 쉬워서, 감점식에서는 부실한 답에 점수를 후하게 줄 때가 있어요. 감점식으로 채점하려면 감점 사유와 항목별 감점 한도를 적어 주세요. 어느 방식이든 AI는 요소별 점수만 매기고 합계는 프로그램이 계산해요.</p>
         <label class="field"><span>채점 기준</span>
           <textarea id="grading-rubric" rows="10" placeholder="예: 평가 요소 5개 중 충족한 개수에 따라 5개 50점, 4개 30점, 3개 20점, 2개 10점, 0~1개 3점">${esc(values.rubric)}</textarea></label>
         <div class="row" style="justify-content:flex-end">
@@ -1548,7 +1553,7 @@
       const group = gradingGroup();
       const values = rubricValues(group);
       await withBusy('채점 기준을 저장하는 중…', async () => {
-        S.grading = await call('uiSaveGradingRubric', group.map(x => x.key), values.maxScore, values.rubric);
+        S.grading = await call('uiSaveGradingRubric', group.map(x => x.key), values.maxScore, values.rubric, values.mode || '자동');
         group.forEach(x => delete S.rubricEdits[x.key]);
         banner(group.length > 1 ? `과제 ${group.length}개에 채점 기준을 저장했어요.` : '채점 기준을 저장했어요.', 'ok');
       });
@@ -1567,7 +1572,7 @@
       const a = gradingAssignment();
       const values = rubricValues(gradingGroup());
       if (values.rubric.trim() && !await confirmModal('과제 본문 복사해 오기', '지금 적힌 채점 기준을 지우고 과제 본문으로 바꿀까요?\n[채점 기준 저장]을 눌러야 실제로 쓰여요.', '바꾸기')) return;
-      S.rubricEdits[a.key] = { maxScore: values.maxScore, rubric: String(a.description || '') };
+      S.rubricEdits[a.key] = { maxScore: values.maxScore, rubric: String(a.description || ''), mode: values.mode || '자동' };
       render();
     },
     'select-all-grades'(el) {
@@ -1652,9 +1657,9 @@
 
   // 입력 중에는 다시 그리지 않고 저장 버튼만 바꾼다.
   function handleGradingInput(el) {
-    if (el.id === 'grading-max' || el.id === 'grading-rubric') {
+    if (el.id === 'grading-max' || el.id === 'grading-rubric' || el.id === 'grading-mode') {
       const group = gradingGroup();
-      S.rubricEdits[group[0].key] = { maxScore: $('#grading-max').value, rubric: $('#grading-rubric').value };
+      S.rubricEdits[group[0].key] = { maxScore: $('#grading-max').value, rubric: $('#grading-rubric').value, mode: $('#grading-mode').value };
       syncRubricState(group);
       return true;
     }

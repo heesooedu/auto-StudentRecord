@@ -804,6 +804,7 @@ function uiGetGrading() {
       description: s.assignmentDescription || '',
       maxScore: rubric.maxScore || '',
       rubric: rubric.rubric || '',
+      mode: rubric.mode || '자동',
       manual: isManualGradingKey_(assignmentKey),
     });
   };
@@ -845,8 +846,10 @@ function uiGetGrading() {
 }
 
 // assignmentKeys는 과제 키 하나 또는 여러 개다. 여러 반 과제를 묶어 채점할 때 같은 기준을 과제마다 저장한다.
-function uiSaveGradingRubric(assignmentKeys, maxScore, rubric) {
+// mode: '자동' | '가점식' | '감점식'
+function uiSaveGradingRubric(assignmentKeys, maxScore, rubric, mode) {
   const max = normalizeGradingMaxScore_(maxScore);
+  const gradingMode = normalizeGradingMode_(mode);
   const text = String(rubric || '').trim();
   const keys = Array.from(new Set([].concat(assignmentKeys || []).map(String).filter(Boolean)));
 
@@ -860,7 +863,7 @@ function uiSaveGradingRubric(assignmentKeys, maxScore, rubric) {
   const rows = keys.map(key => {
     const submission = submissions.find(s => `${s.courseId}|${s.courseWorkId}` === key);
     if (!submission) throw new Error('과제를 찾을 수 없습니다. 새로고침해 주세요.');
-    return [key, submission.courseName, submission.assignmentTitle, max, sheetSafeText_(text), savedAt];
+    return [key, submission.courseName, submission.assignmentTitle, max, sheetSafeText_(text), savedAt, gradingMode];
   });
 
   withDocumentLock_(() => {

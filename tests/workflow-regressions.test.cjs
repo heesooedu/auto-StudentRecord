@@ -436,7 +436,7 @@ test('grading client groups same-title class assignments and needs one shared ru
   assert.equal(run('groupRubricReady(gradingGroup())'), false);
   assert.match(run('gradingReadyHelp(gradingGroup())'), /3개 과제에 채점 기준 저장/);
   assert.equal(run('rubricCanSave(gradingGroup())'), true);
-  assert.deepEqual(run('rubricValues(gradingGroup())'), { maxScore: '50', rubric: '기준' });
+  assert.deepEqual(run('rubricValues(gradingGroup())'), { maxScore: '50', rubric: '기준', mode: '자동' });
 
   vm.runInContext("TOOL_ACTIONS['grading-with']({ checked: false, dataset: { key: 'k1' } })", c);
   vm.runInContext("TOOL_ACTIONS['grading-with']({ checked: false, dataset: { key: 'k2' } })", c);
@@ -549,4 +549,70 @@ test('grading export keeps rows of the chosen assignments, including manual shee
   const group = plain(c.uiExportData('grading', { assignmentKeys: ['c1|w1', 'c2|w2', 'c9|w9'] }));
   assert.deepEqual(group.rows.map(r => r[0]), ['10101', '20101']);
   assert.equal(group.fileName, '채점결과_감상문');
+});
+
+test('grading totals come from item points: add, deduct, auto, clamped, and old format', () => {
+  const { c } = server();
+  const reply = (mode, items, caution = '') => JSON.stringify({ mode, items, caution });
+  const item = (criterion, type, points, evidence = '') => ({ criterion, type, points, evidence, judgment: `${criterion} 판단` });
+
+  const add = c.readGradingResult_(reply('가점식', [item('주제', '가점', 4, '리듬이 바뀌는 부분'), item('근거', '가점', 0), item('분량 미달', '감점', 1)]), 10, '가점식');
+  assert.equal(add.score, 3);
+  assert.match(add.reason, /^가점식 · 3\/10점/);
+  assert.match(add.reason, /· 주제: 주제 판단\. \(\+4\) - "리듬이 바뀌는 부분"/);
+  assert.match(add.reason, /· 근거: 근거 판단\. \(0\)/);
+  assert.match(add.reason, /분량 미달 판단\. \(-1\)/);
+
+  // 교사가 감점식을 고르면 AI가 가점식이라 답해도 만점에서 뺀다.
+  const deduct = c.readGradingResult_(reply('가점식', [item('맞춤법', '감점', 2), item('근거 부족', '감점', -1.5)]), 10, '감점식');
+  assert.equal(deduct.score, 6.5);
+  assert.match(deduct.reason, /^감점식 · 6.5\/10점/);
+
+  const auto = c.readGradingResult_(reply('감점식', [item('맞춤법', '감점', 3)]), 10, '자동');
+  assert.equal(auto.score, 7);
+
+  const over = c.readGradingResult_(reply('가점식', [item('주제', '가점', 8), item('근거', '가점', 5)], '필체 확인'), 10, '자동');
+  assert.equal(over.score, 10);
+  assert.match(over.caution, /13점이라 10점으로 맞췄습니다/);
+  assert.match(over.caution, /필체 확인.$/);
+
+  const old = c.readGradingResult_('{"score":8,"reason":"리듬을 언급함","caution":""}', 10, '가점식');
+  assert.deepEqual(plain(old), { score: 8, reason: '리듬을 언급함.', caution: '' });
+  assert.throws(() => c.readGradingResult_(reply('가점식', [item('주제', '가점', 'abc')]), 10), /숫자로/);
+  assert.throws(() => c.readGradingResult_('{"items":[]}', 10), /평가 요소별 점수/);
+});
+
+test('grading prompt carries the chosen mode and rubric saves it', () => {
+  const { c } = server();
+  const prompt = mode => c.buildGradingPrompt_({ courseName: '1반', assignmentTitle: '감상문', maxScore: 10, rubric: '기준', extractedText: '글', mode });
+  assert.match(prompt('감점식'), /\[채점 방식\]\n감점식으로 채점한다/);
+  assert.match(prompt('가점식'), /가점식으로 채점한다/);
+  assert.match(prompt(''), /가점식\(0점에서 더함\)인지 감점식\(만점에서 뺌\)인지 정해/);
+  assert.match(prompt('가점식'), /총점은 쓰지 않는다/);
+
+  const saved = [];
+  c.listGradingSubmissions_ = () => [{ courseId: 'c1', courseWorkId: 'w1', courseName: '1반', assignmentTitle: '감상문' }];
+  c.manualGradingSource_ = () => null;
+  c.ensureGradingSheets_ = () => {};
+  c.upsertByKey_ = (name, key, rows) => saved.push(...plain(rows));
+  c.uiGetGrading = () => 'data';
+  c.uiSaveGradingRubric('c1|w1', 10, '기준', '감점식');
+  c.uiSaveGradingRubric('c1|w1', 10, '기준', '이상한 값');
+  assert.deepEqual(saved.map(r => r[6]), ['감점식', '자동']);
+});
+
+test('grading client treats a changed mode as an unsaved rubric', () => {
+  const c = client();
+  vm.runInContext('S', c).grading = {
+    assignments: [{ key: 'k1', courseName: '1반', assignmentTitle: '감상문', maxPoints: 10, maxScore: 10, rubric: '기준', mode: '가점식' }],
+    rows: [],
+  };
+  const S = vm.runInContext('S', c);
+  S.gradingKey = 'k1';
+  const run = code => plain(vm.runInContext(code, c));
+  assert.equal(run('groupRubricDirty(gradingGroup())'), false);
+  assert.equal(run('rubricValues(gradingGroup()).mode'), '가점식');
+  S.rubricEdits.k1 = { maxScore: '10', rubric: '기준', mode: '감점식' };
+  assert.equal(run('groupRubricDirty(gradingGroup())'), true);
+  assert.match(run('gradingRubricCard(gradingGroup())'), /<option value="감점식" selected>/);
 });
