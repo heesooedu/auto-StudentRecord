@@ -222,21 +222,28 @@ test('behavior and manual first/subsequent batches persist blocked, progress, co
 });
 
 test('OCR extraction/edit and behavior input/output escape literal text while keeping byte formulas', () => {
-  const sh = new Sheet([['쪽', '학번', '이름', '답안', '확인할 점', '모델', '추출 시각'], ['1', '', '', '', '', '', '']]);
+  const sh = new Sheet([['쪽', '반', '번호', '이름', '답안', '확인할 점', '모델', '추출 시각'], ['1', '', '', '', '', '', '', '']]);
   const { c } = server();
   c.getOcrSheet_ = () => sh;
   c.ocrSettings_ = () => ({ config: {}, provider: 'gpt', model: 'test', reasoning: 'none' });
   c.requireOcrModel_ = () => 'test'; c.ocrPrompt_ = () => 'guide'; c.ocrItemsFresh_ = () => true;
-  c.ocrItems_ = () => [{ name: '답안' }]; c.ocrLayoutMatches_ = () => true;
-  c.callAi_ = () => ({ text: JSON.stringify({ student_id: '001', name: '=이름', answers: [{ item: 1, text: '=1+1' }], unreadable: '+확인' }) });
+  c.ocrItems_ = () => ['반', '번호', '이름', '답안'].map(c.ocrItem_); c.ocrLayoutMatches_ = () => true;
+  c.callAi_ = () => ({ text: JSON.stringify({ answers: [{ item: 1, text: '3' }, { item: 2, text: '001' }, { item: 3, text: '=이름' }, { item: 4, text: '=1+1' }], unreadable: '+확인' }) });
   let row = c.uiOcrExtract({ pages: '1', data: 'AAAA', model: 'test' });
   assert.equal(row.answers['답안'], '=1+1');
-  assert.equal(sh.writes.at(-1).values[0][3], "'=1+1");
-  assert.equal(sh.writes.at(-1).values[0][1], '001');
-  assert.match(sh.writes.at(-1).values[0][6], /^\d{4}-/); // Date stays a Date before transport
-  row = c.uiOcrUpdateRow(2, '1', { studentId: '002', name: '@이름', answers: { '답안': '- 첫째' } });
+  assert.equal(row.answers['번호'], '001');
+  assert.equal(row.filled, true);
+  assert.equal(sh.writes.at(-1).values[0][4], "'=1+1");
+  assert.equal(sh.writes.at(-1).values[0][3], "'=이름");
+  assert.match(sh.writes.at(-1).values[0][7], /^\d{4}-/); // Date stays a Date before transport
+  row = c.uiOcrUpdateRow(2, '1', { answers: { '반': '3', '번호': '002', '이름': '@이름', '답안': '- 첫째' } });
   assert.equal(row.answers['답안'], '- 첫째');
-  assert.equal(sh.writes.at(-1).values[0][2], "'- 첫째");
+  assert.deepEqual(sh.writes.at(-1), { row: 2, col: 2, values: [['3', '002', "'@이름", "'- 첫째"]] });
+  // 학생 정보 열만 읽고 내용이 없으면 읽기 실패로 둔다.
+  c.callAi_ = () => ({ text: JSON.stringify({ answers: [{ item: 3, text: '홍길동' }], unreadable: '' }) });
+  row = c.uiOcrExtract({ pages: '1', data: 'AAAA', model: 'test' });
+  assert.equal(row.failed, true);
+  assert.equal(row.filled, false);
   const behavior = new Sheet([['studentName', 'customTraits', 'recommendedRecord', 'byteCount', 'status'], ['교사', '', '', '', '']]);
   const h = { studentName: 1, customTraits: 2, recommendedRecord: 3, byteCount: 4, status: 5 };
   c.getSheet_ = () => behavior; c.assertBehaviorRow_ = () => h; c.readBehaviorRow_ = () => ({});
@@ -247,6 +254,45 @@ test('OCR extraction/edit and behavior input/output escape literal text while ke
   c.writeBehaviorRecommendationResult_(behavior, h, 2, '=추천', '생성완료', '');
   assert.equal(behavior.writes.at(-1).values[0][0], "'=추천");
   assert.equal(behavior.formulas.get('2:4'), '=IF($C2="","",2*LENB($C2)-LEN($C2))');
+});
+
+test('OCR columns follow the guide as written, including 반·번호·이름, and only content columns go to the record AI', () => {
+  const { c, props } = server();
+  const prompt = [
+    '[추출 내용 및 방법]',
+    '"반", "번호", "이름", "탐구 제목", "1. 문법 용어와 개념을 설명하고, 원리를 300자 이내로 설명하시오", "2. 사례를 2개 이상 제시하여 설명하시오"',
+    '',
+    '[옮겨 적기 원칙]',
+    '1. 학생이 손으로 쓴 글만 옮긴다.',
+  ].join('\n');
+  const names = plain(c.quotedOcrColumns_(prompt));
+  assert.deepEqual(names, ['반', '번호', '이름', '탐구 제목', '1. 문법 용어와 개념을 설명하고, 원리를 300자 이내로 설명하시오', '2. 사례를 2개 이상 제시하여 설명하시오']);
+  const items = plain(c.cleanOcrColumnNames_(names));
+  assert.deepEqual(items.map(it => it.name), names);
+  assert.deepEqual(items.map(it => it.personal), [true, true, true, false, false, false]);
+  assert.deepEqual(plain(c.quotedOcrColumns_('[추출 내용 및 방법]\n"학번", "이름", "느낀 점"을 추출한다.')), ['학번', '이름', '느낀 점']);
+  for (const n of ['학년 반', '학번', '성명', '반/번호']) assert.equal(c.isOcrPersonalColumn_(n), true, n);
+  for (const n of ['탐구 제목', '곡의 이름과 느낌을 쓰시오', '반성문', '쪽']) assert.equal(c.isOcrPersonalColumn_(n), false, n);
+  assert.equal(plain(c.cleanOcrColumnNames_(['쪽', '확인할 점', '느낀 점'])).map(it => it.name).join(), '느낀 점');
+
+  // 옛 형식(학번·이름이 코드로 붙던 때)은 옛 시트와 맞게 읽고, 다시 읽도록 신선하지 않다고 본다.
+  c.ocrPromptHash_ = p => `h:${p}`;
+  props.set('OCR_ITEMS', JSON.stringify([{ name: '반' }, { name: '탐구 제목' }]));
+  props.set('OCR_ITEMS_PROMPT_HASH', `h:${prompt}`);
+  assert.deepEqual(plain(c.ocrItems_()).map(it => it.name), ['학번', '이름', '반', '탐구 제목']);
+  assert.equal(c.ocrItemsFresh_(prompt), false);
+  props.set('OCR_ITEMS', JSON.stringify({ v: 2, items: items.map(it => ({ name: it.name })) }));
+  assert.equal(c.ocrItemsFresh_(prompt), true);
+  assert.deepEqual(plain(c.ocrItems_()), items);
+
+  const sh = new Sheet([['쪽', ...names, '확인할 점', '모델', '추출 시각'], ['1-2', '3', '07', '홍길동', '높임법', '설명', '사례', '', 'm', '']]);
+  c.getOcrSheet_ = () => sh;
+  let sent;
+  c.uiImportManualCsv = data => { sent = plain(data); return {}; };
+  c.uiOcrSendToManual('backup', 't');
+  assert.deepEqual(sent.headers, names);
+  assert.deepEqual(sent.rows, [['3', '07', '홍길동', '높임법', '설명', '사례']]);
+  assert.deepEqual(sent.inputCols, [4, 5, 6]);
 });
 
 test('OCR split server uses overlap as context and returns only new absolute pages', () => {

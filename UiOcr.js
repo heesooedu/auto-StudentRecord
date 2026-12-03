@@ -2,17 +2,28 @@
 // PDF는 화면(브라우저)에서 학생별 조각으로 나눠 한 명씩 보낸다. 서버는 조각 하나를 AI에 보내고 결과를 시트에 적는다.
 
 const OCR_SHEET_NAME = '손글씨추출';
-// 시트 열: 쪽, 학번, 이름, [추출 지침의 항목…], 확인할 점, 모델, 추출 시각
-const OCR_FIXED_HEAD = ['쪽', '학번', '이름'];
+// 시트 열: 쪽, [추출 지침의 항목…], 확인할 점, 모델, 추출 시각
+// 학번·반·번호·이름 같은 학생 정보도 지침에 적은 그대로 항목 열이 된다(코드가 따로 끼워 넣지 않는다).
+const OCR_FIXED_HEAD = ['쪽'];
 const OCR_FIXED_TAIL = ['확인할 점', '모델', '추출 시각'];
 // 표의 열은 추출 지침에서 AI가 읽어 정한다. 지침이 바뀌었는지는 지침의 해시로 안다.
 const OCR_ITEMS_PROPERTY = 'OCR_ITEMS';
 const OCR_ITEMS_HASH_PROPERTY = 'OCR_ITEMS_PROMPT_HASH';
+// 저장 형식 2부터 학생 정보 열도 항목에 들어 있다. 옛 형식(배열)은 학번·이름이 늘 따로 붙던 때의 것이다.
+const OCR_ITEMS_VERSION = 2;
+const OCR_LEGACY_HEAD_ITEMS = ['학번', '이름'];
 const OCR_MAX_ITEMS = 20;
 // 기본 지침의 이 표시가 남아 있으면 아직 과제에 맞게 고치지 않은 것이다.
 const OCR_PROMPT_PLACEHOLDER = '(여기에';
-// 학번·이름은 늘 따로 뽑으므로 열로 두지 않는다. 수동추가 시트에서 쓰는 열 이름과도 겹치면 안 된다.
-const OCR_RESERVED_NAMES = OCR_FIXED_HEAD.concat(OCR_FIXED_TAIL, ['생기부', '바이트', '번호', '성명', '학생 이름', '학생이름']);
+// 손글씨추출·수동추가 시트가 따로 쓰는 열 이름과 겹치면 안 된다.
+const OCR_RESERVED_NAMES = OCR_FIXED_HEAD.concat(OCR_FIXED_TAIL, ['생기부', '바이트']);
+
+// 학년·반·번호·학번·이름처럼 학생을 알아보는 열인지. 문항 문장 속 '이름'에 걸리지 않게 열 이름 전체가 이 낱말들로만 되어야 한다.
+// 이런 열은 시트에는 적지만 수동추가로 보낼 때 생기부 AI에게는 보내지 않는다.
+function isOcrPersonalColumn_(name) {
+  const key = String(name || '').replace(/[\s·.,/()\-_:|]/g, '').toLowerCase();
+  return !!key && /^(학년|반|번호|출석번호|학번|학생번호|이름|성명|학생이름|학생명|name|studentid|id)+$/.test(key);
+}
 const OCR_MODEL_PROPERTY_PREFIX = 'OCR_MODEL_';
 const OCR_REASONING_PROPERTY = 'OCR_REASONING';
 // 학생 한 명 조각의 최대 크기. 이보다 크면 스캔 해상도를 낮추라고 안내한다.
@@ -23,8 +34,6 @@ const OCR_RESPONSE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    student_id: { type: 'string' },
-    name: { type: 'string' },
     answers: {
       type: 'array',
       items: {
@@ -39,7 +48,7 @@ const OCR_RESPONSE_SCHEMA = {
     },
     unreadable: { type: 'string' },
   },
-  required: ['student_id', 'name', 'answers', 'unreadable'],
+  required: ['answers', 'unreadable'],
 };
 
 function defaultOcrPrompt_() {
@@ -79,45 +88,60 @@ function ocrPromptWithTableRule_(prompt) {
 
 function ocrSystemGuide_(prompt, items) {
   const list = items.map((it, i) => `${i + 1}. ${it.name}${it.hint ? ` — ${it.hint}` : ''}`);
-  const one = items.length === 1;
+  const personal = items.filter(it => it.personal);
+  const content = items.filter(it => !it.personal);
+  const one = content.length === 1;
   return [
     '# 역할',
     '너는 학생이 손으로 쓴 과제 스캔본을 글자로 옮겨 적는 사람이다. 첨부한 PDF는 학생 한 명의 과제다.',
     '',
     ocrPromptWithTableRule_(prompt),
     '',
-    '# 표의 열 (추출 지침에서 읽은 항목. 학번·이름은 따로 적는다)',
+    '# 표의 열 (추출 지침에 적힌 항목 그대로)',
     ...list,
+    ...(personal.length ? [`- ${personal.map(it => it.name).join('·')} 열에는 종이에 적힌 값만 옮긴다. 인쇄된 칸 이름(예: "이름:")은 빼고, 없거나 읽을 수 없으면 빈 문자열로 둔다.`] : []),
     one
-      ? '- 열이 하나뿐이므로 학생이 쓴 글 전체를 1번에 담는다.'
+      ? `- 내용 열이 하나뿐이므로${personal.length ? ' 위 학생 정보를 뺀' : ''} 학생이 쓴 글 전체를 ${items.indexOf(content[0]) + 1}번 열에 담는다.`
       : '- 학생의 글을 열마다 나눠 담는다. 그 항목에 해당하는 글만 넣고, 답이 없으면 빈 문자열로 둔다.',
     ...(one ? [] : ['- 위 열에 들어가지 않는 글은 옮기지 않는다. 어느 항목의 글인지 애매하면 가장 가까운 열에 넣고 unreadable에 적는다.']),
     '',
     '# 출력',
-    '- student_id: 종이에 적힌 학번(또는 번호). 없으면 빈 문자열.',
-    '- name: 종이에 적힌 학생 이름. 없으면 빈 문자열.',
     `- answers: 열마다 하나씩 {"item": 열 번호(1~${items.length}), "text": 옮겨 적은 글}.`,
     '- unreadable: 읽기 어려웠던 부분, 흐리거나 잘린 곳, 학생이 둘 이상 섞여 보이는 경우 등 교사가 원본과 비교해 봐야 할 점을 짧게. 없으면 빈 문자열.',
-    '- 다른 말 없이 JSON 객체 하나만 출력한다: {"student_id":"","name":"","answers":[{"item":1,"text":""}],"unreadable":""}',
+    '- 다른 말 없이 JSON 객체 하나만 출력한다: {"answers":[{"item":1,"text":""}],"unreadable":""}',
   ].join('\n');
+}
+
+function ocrItem_(name) {
+  return { name: String(name), personal: isOcrPersonalColumn_(name) };
+}
+
+// 저장해 둔 열 목록을 읽는다. 옛 형식이면 그때 시트에 늘 있던 학번·이름 열을 앞에 붙여, 이미 만든 시트와 열이 맞게 한다.
+function readSavedOcrItems_() {
+  try {
+    const saved = JSON.parse(PropertiesService.getDocumentProperties().getProperty(OCR_ITEMS_PROPERTY) || 'null');
+    const valid = list => (Array.isArray(list) ? list : []).filter(it => it && it.name).map(it => String(it.name));
+    if (Array.isArray(saved)) return { legacy: true, names: OCR_LEGACY_HEAD_ITEMS.concat(valid(saved)) };
+    if (saved && saved.v === OCR_ITEMS_VERSION) return { legacy: false, names: valid(saved.items) };
+  } catch (err) {
+    // 저장값이 망가졌으면 다시 읽게 한다.
+  }
+  return { legacy: false, names: [] };
 }
 
 // 추출 지침에서 읽어 둔 열 목록. 이름이 곧 손글씨추출·수동추가 시트의 열 이름이 된다.
 function ocrItems_() {
-  try {
-    const saved = JSON.parse(PropertiesService.getDocumentProperties().getProperty(OCR_ITEMS_PROPERTY) || 'null');
-    if (Array.isArray(saved)) return saved.filter(it => it && it.name).map(it => ({ name: String(it.name) }));
-  } catch (err) {
-    // 저장값이 망가졌으면 다시 읽게 한다.
-  }
-  return [];
+  return readSavedOcrItems_().names.map(ocrItem_);
 }
 
+// 옛 형식으로 저장한 열은 학번·이름을 코드가 붙인 것이라, 지침이 그대로여도 다시 읽게 한다.
 function ocrItemsFresh_(prompt) {
-  return PropertiesService.getDocumentProperties().getProperty(OCR_ITEMS_HASH_PROPERTY) === ocrPromptHash_(prompt) && ocrItems_().length > 0;
+  const saved = readSavedOcrItems_();
+  return !saved.legacy && saved.names.length > 0 &&
+    PropertiesService.getDocumentProperties().getProperty(OCR_ITEMS_HASH_PROPERTY) === ocrPromptHash_(prompt);
 }
 
-// AI가 돌려준 열 이름을 정리한다. 학번·이름 같은 고정 열과 겹치는 이름, 중복은 뺀다.
+// AI가 돌려준 열 이름을 정리한다. 쪽·확인할 점 같은 고정 열과 겹치는 이름, 중복은 뺀다.
 // 문항 전문을 열 이름으로 쓸 수 있게 넉넉히 둔다(생기부 AI에게 열 이름이 문항 맥락으로 함께 간다).
 const OCR_MAX_COLUMN_NAME = 200;
 
@@ -129,7 +153,7 @@ function cleanOcrColumnNames_(names) {
       .replace(/^["'“”‘’「」『』]+|["'“”‘’「」『』]+$/g, '').trim().slice(0, OCR_MAX_COLUMN_NAME);
     if (!name || OCR_RESERVED_NAMES.includes(name) || seen[name]) return;
     seen[name] = true;
-    out.push({ name });
+    out.push(ocrItem_(name));
   });
   return out.slice(0, OCR_MAX_ITEMS);
 }
@@ -152,7 +176,7 @@ function ocrColumnsGuide_() {
     '- 항목이 문항 전체(질문 문장)로 적혀 있으면 문항 전체를 한 글자도 빼지 않고 열 이름 하나로 쓴다.',
     '- 따옴표("", “”, \'\')로 감싼 부분은 안에 쉼표가 있어도 열 하나다. 열 이름에는 바깥 따옴표를 빼고 쓴다.',
     '- 따옴표가 없어도 쉼표 앞뒤가 한 문항의 이어진 문장이면 나누지 않는다. 쉼표는 항목과 항목 사이를 나눌 때만 열을 나눈다.',
-    '- 학번·이름(번호·성명 등)은 따로 적으므로 열에 넣지 않는다.',
+    '- 학년·반·번호·학번·이름처럼 학생을 알아보는 항목도 지침에 적혀 있으면 적힌 순서와 낱말 그대로 열로 쓴다. 지침에 없으면 만들지 않는다.',
     '- 옮겨 적기 원칙, 표 형태 같은 방법 설명은 열이 아니다.',
     '',
     '# 출력',
@@ -160,7 +184,7 @@ function ocrColumnsGuide_() {
   ].join('\n');
 }
 
-// [추출 내용 및 방법]의 "…을/를 추출한다" 앞부분이 모두 따옴표로 감싼 항목이면 그 목록을, 아니면 null을 돌려준다.
+// [추출 내용 및 방법]의 "…을/를 추출한다" 앞부분(그 말이 없으면 단락 전체)이 모두 따옴표로 감싼 항목이면 그 목록을, 아니면 null을 돌려준다.
 function quotedOcrColumns_(prompt) {
   const text = String(prompt || '');
   const at = text.indexOf('[추출 내용 및 방법]');
@@ -168,11 +192,10 @@ function quotedOcrColumns_(prompt) {
   const next = section.search(/\n\s*\[/);
   if (next >= 0) section = section.slice(0, next);
   const end = section.indexOf('추출한다');
-  if (end < 0) return null;
-  const head = section.slice(0, end);
+  const head = end >= 0 ? section.slice(0, end) : section;
   const names = [];
   const rest = head.replace(/"([^"]*)"|“([^”]*)”/g, (m, a, b) => { names.push(a !== undefined ? a : b); return ','; });
-  if (!names.length || !/^[\s,、·및과와을를]*$/.test(rest)) return null;
+  if (!names.length || !/^[\s,、·및과와을를.]*$/.test(rest)) return null;
   return names;
 }
 
@@ -197,7 +220,7 @@ function uiOcrPrepareColumns(input) {
     items = cleanOcrColumnNames_(parseOcrJson_(result.text).columns);
     source = `${s.provider}:${model}`;
   }
-  if (!items.length) throw new Error('추출 지침에서 추출할 항목을 찾지 못했어요. [추출 내용 및 방법]에 "학번, 이름, 악곡명, 느낀 점을 추출한다"처럼 항목을 쉼표로 나눠 적어 주세요.');
+  if (!items.some(it => !it.personal)) throw new Error(`추출 지침에서 추출할 내용 항목을 찾지 못했어요${items.length ? `(읽은 열: ${items.map(it => it.name).join(' · ')})` : ''}. [추출 내용 및 방법]에 "학번", "이름", "악곡명", "느낀 점"처럼 항목을 하나씩 큰따옴표로 감싸고 쉼표로 나눠 적어 주세요.`);
 
   return withDocumentLock_(() => {
     const sh = getOcrSheet_(false);
@@ -207,7 +230,7 @@ function uiOcrPrepareColumns(input) {
       throw new Error(`추출 지침의 항목(${items.map(it => it.name).join(' · ')})이 이미 추출한 결과의 열과 달라요. [결과 모두 지우기]를 누른 뒤 다시 추출하거나, 지침의 항목을 예전처럼 되돌려 주세요.`);
     }
     const props = PropertiesService.getDocumentProperties();
-    props.setProperty(OCR_ITEMS_PROPERTY, JSON.stringify(items));
+    props.setProperty(OCR_ITEMS_PROPERTY, JSON.stringify({ v: OCR_ITEMS_VERSION, items: items.map(it => ({ name: it.name })) }));
     props.setProperty(OCR_ITEMS_HASH_PROPERTY, ocrPromptHash_(prompt));
     log_('uiOcrPrepareColumns', 'OK', `추출 지침에서 열 ${items.length}개를 읽음: ${items.map(it => it.name).join(', ')} (${source})`);
     return { items, prompt, changed: before !== after };
@@ -223,9 +246,9 @@ function readOcrHeader_(sh) {
   return sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => String(h || '').trim());
 }
 
-// 시트 머리글에서 항목 열 이름(이름 열과 확인할 점 열 사이)을 읽는다. 옛 시트(학번·이름·내용)도 그대로 읽힌다.
+// 시트 머리글에서 항목 열 이름(쪽 열과 확인할 점 열 사이)을 읽는다. 옛 시트의 학번·이름 열도 항목으로 읽힌다.
 function ocrSheetItemNames_(header) {
-  const from = header.indexOf('이름');
+  const from = header.indexOf('쪽');
   const to = header.indexOf('확인할 점');
   if (from < 0 || to <= from) return null;
   return header.slice(from + 1, to);
@@ -287,21 +310,23 @@ function getOcrSheet_(create) {
   hideNewWorkSheet_(sh);
   if (sh.getMaxColumns() < headers.length) sh.insertColumnsAfter(sh.getMaxColumns(), headers.length - sh.getMaxColumns());
   sh.getRange(1, 1, 1, headers.length).setValues([headers.map(sheetSafeText_)]).setFontWeight('bold').setBackground('#eaf4ff');
-  // '3-4' 같은 쪽 번호와 학번 앞자리 0이 날짜·숫자로 바뀌지 않게 텍스트로 둔다.
-  sh.getRange(1, 1, sh.getMaxRows(), 3).setNumberFormat('@');
+  // '3-4' 같은 쪽 번호와 학번·번호 앞자리 0이 날짜·숫자로 바뀌지 않게 텍스트로 둔다.
+  sh.getRange(1, 1, sh.getMaxRows(), OCR_FIXED_HEAD.length + items.length).setNumberFormat('@');
   sh.setFrozenRows(1);
-  items.forEach((_, i) => sh.setColumnWidth(OCR_FIXED_HEAD.length + i + 1, 360));
+  items.forEach((it, i) => sh.setColumnWidth(OCR_FIXED_HEAD.length + i + 1, it.personal ? 100 : 360));
   sh.setColumnWidth(OCR_FIXED_HEAD.length + items.length + 1, 220);
   return sh;
 }
 
-// 행마다 answers({문항 이름: 글})를 담아 돌려준다. 열 위치는 시트 머리글에서 읽는다.
+// 행마다 answers({열 이름: 글})를 담아 돌려준다. 열 위치는 시트 머리글에서 읽는다.
+// filled는 학생 정보 열을 뺀 내용 열에 글이 있는지다.
 function readOcrRows_(sh) {
   if (!sh || sh.getLastRow() < 2) return [];
   const header = readOcrHeader_(sh);
   const names = ocrSheetItemNames_(header) || [];
+  const contentNames = names.filter(n => !isOcrPersonalColumn_(n));
   const col = name => header.indexOf(name);
-  const at = { pages: col('쪽'), studentId: col('학번'), name: col('이름'), note: col('확인할 점'), model: col('모델') };
+  const at = { pages: col('쪽'), note: col('확인할 점'), model: col('모델') };
   const values = sh.getRange(2, 1, sh.getLastRow() - 1, header.length).getValues();
   const text = (r, i) => (i < 0 ? '' : String(r[i] == null ? '' : r[i]));
   const rows = [];
@@ -314,10 +339,8 @@ function readOcrRows_(sh) {
     rows.push({
       row: i + 2,
       pages,
-      studentId: text(r, at.studentId),
-      name: text(r, at.name),
       answers,
-      filled: names.some(n => answers[n].trim()),
+      filled: contentNames.some(n => answers[n].trim()),
       note,
       failed: note.indexOf(OCR_FAILED_PREFIX) === 0,
       model: text(r, at.model),
@@ -402,16 +425,14 @@ function uiOcrExtract(input) {
       if (i >= 0 && i < items.length && t) texts[i].push(t);
     });
     record = {
-      studentId: String(json.student_id || '').trim(),
-      name: String(json.name || '').trim(),
       answers: texts.map(list => list.join('\n\n')),
       note: String(json.unreadable || '').trim(),
     };
-    if (!record.answers.some(Boolean)) record.note = `${OCR_FAILED_PREFIX} 학생이 쓴 글을 찾지 못했어요. ${record.note}`.trim();
+    if (!record.answers.some((t, i) => t && !items[i].personal)) record.note = `${OCR_FAILED_PREFIX} 학생이 쓴 글을 찾지 못했어요. ${record.note}`.trim();
     log_('uiOcrExtract', 'OK', `${pages}쪽 추출 (${label})`);
   } catch (err) {
     const message = String(err.message || err).replace(/^Exception:\s*/, '');
-    record = { studentId: '', name: '', answers: items.map(() => ''), note: `${OCR_FAILED_PREFIX} ${message.slice(0, 300)}` };
+    record = { answers: items.map(() => ''), note: `${OCR_FAILED_PREFIX} ${message.slice(0, 300)}` };
     log_('uiOcrExtract', 'ERROR', `${pages}쪽: ${message.slice(0, 500)}`);
   }
 
@@ -419,7 +440,7 @@ function uiOcrExtract(input) {
     const sh = getOcrSheet_(true);
     const existing = readOcrRows_(sh).find(r => r.pages === pages);
     const row = existing ? existing.row : Math.max(sh.getLastRow() + 1, 2);
-    const line = [pages, record.studentId, record.name].concat(record.answers, [record.note, label, new Date()]);
+    const line = [pages].concat(record.answers, [record.note, label, new Date()]);
     sh.getRange(row, 1, 1, line.length).setValues([line.map(sheetSafeText_)]);
     return readOcrRows_(sh).find(r => r.row === row);
   });
@@ -533,12 +554,11 @@ function uiOcrUpdateRow(row, expectedPages, patch) {
     if (!ocrLayoutMatches_(sh, items)) throw new Error('손글씨추출 시트의 열이 추출 지침의 항목과 달라요. 새로고침해 주세요.');
     const answers = (patch && patch.answers) || {};
     const texts = items.map(it => String(answers[it.name] == null ? '' : answers[it.name]).trim());
-    const values = [String((patch && patch.studentId) || '').trim(), String((patch && patch.name) || '').trim()].concat(texts);
-    sh.getRange(row, 2, 1, values.length).setValues([values.map(sheetSafeText_)]);
-    // 교사가 직접 고친 행은 읽기 실패 표시를 지운다.
+    sh.getRange(row, OCR_FIXED_HEAD.length + 1, 1, texts.length).setValues([texts.map(sheetSafeText_)]);
+    // 교사가 내용 열을 직접 채운 행은 읽기 실패 표시를 지운다.
     const noteCol = OCR_FIXED_HEAD.length + items.length + 1;
     const note = String(sh.getRange(row, noteCol).getValue() || '');
-    if (texts.some(Boolean) && note.indexOf(OCR_FAILED_PREFIX) === 0) sh.getRange(row, noteCol).setValue('');
+    if (texts.some((t, i) => t && !items[i].personal) && note.indexOf(OCR_FAILED_PREFIX) === 0) sh.getRange(row, noteCol).setValue('');
     return readOcrRows_(sh).find(r => r.row === row);
   });
 }
@@ -574,7 +594,7 @@ function uiOcrClear() {
   return uiOcrGet();
 }
 
-// 추출 결과를 '수동추가'로 넘긴다. 열은 학번, 이름, 지침의 항목들이고, AI에게 보낼 열은 항목 열 모두다(학번·이름은 보내지 않는다).
+// 추출 결과를 '수동추가'로 넘긴다. 열은 지침의 항목들 그대로이고, AI에게 보낼 열은 학생 정보(학번·반·번호·이름 등)를 뺀 내용 열이다.
 // mode: backup(지금 시트 백업 후 새로) / overwrite / append(열 구성이 같은 시트 뒤에 붙이기)
 function uiOcrSendToManual(mode, title) {
   const items = ocrItems_();
@@ -582,8 +602,10 @@ function uiOcrSendToManual(mode, title) {
   const rows = readOcrRows_(sh).filter(r => r.filled);
   if (rows.length === 0) throw new Error('옮길 내용이 없습니다. 먼저 글씨를 추출해 주세요.');
   if (!items.length || !ocrLayoutMatches_(sh, items)) throw new Error('손글씨추출 시트의 열이 추출 지침의 항목과 달라요. 결과를 지우고 다시 추출해 주세요.');
-  const headers = ['학번', '이름'].concat(items.map(it => it.name));
-  const values = rows.map(r => [r.studentId, r.name].concat(items.map(it => r.answers[it.name] || '')));
+  const headers = items.map(it => it.name);
+  const values = rows.map(r => items.map(it => r.answers[it.name] || ''));
+  const contentAt = items.map((it, i) => (it.personal ? -1 : i)).filter(i => i >= 0);
+  const contentNames = contentAt.map(i => items[i].name);
 
   if (mode === 'append') {
     withDocumentLock_(() => {
@@ -595,11 +617,11 @@ function uiOcrSendToManual(mode, title) {
         throw new Error(`지금 '수동추가' 시트에 ${missing.join('·')} 열이 없어 이어 붙일 수 없어요. 새로 만들기를 골라 주세요.`);
       }
       const config = getManualRecordConfig_(getConfigMap_());
-      const want = items.map((_, i) => cols[i + 2]).sort((x, y) => x - y);
+      const want = contentAt.map(i => cols[i]).sort((x, y) => x - y);
       const have = config.inputCols.slice().sort((x, y) => x - y);
       if (want.join(',') !== have.join(',')) {
         const haveNames = have.map(c => existing[c - 1] || colToA1_(c)).join('·');
-        throw new Error(`지금 '수동추가' 시트는 AI에게 ${haveNames} 열을 보내도록 되어 있어, 추출한 항목(${items.map(it => it.name).join('·')})과 달라요. 새로 만들기를 골라 주세요.`);
+        throw new Error(`지금 '수동추가' 시트는 AI에게 ${haveNames} 열을 보내도록 되어 있어, 추출한 항목(${contentNames.join('·')})과 달라요. 새로 만들기를 골라 주세요.`);
       }
       const width = Math.max.apply(null, cols);
       const start = Math.max(manual.getLastRow() + 1, config.startRow);
@@ -614,8 +636,8 @@ function uiOcrSendToManual(mode, title) {
     return Object.assign(uiGetManual(), { imported: rows.length, appended: true });
   }
 
-  const inputCols = items.map((_, i) => i + 3);
+  const inputCols = contentAt.map(i => i + 1);
   const result = uiImportManualCsv({ headers, rows: values, inputCols, overwrite: mode === 'overwrite', title: title || '손글씨 추출' });
-  log_('uiOcrSendToManual', 'OK', `손글씨 추출 ${rows.length}행으로 수동추가 시트 생성 (열 ${items.map(it => it.name).join('·')})`);
+  log_('uiOcrSendToManual', 'OK', `손글씨 추출 ${rows.length}행으로 수동추가 시트 생성 (열 ${headers.join('·')}, AI에게 보낼 열 ${contentNames.join('·')})`);
   return result;
 }

@@ -605,7 +605,7 @@
   const PROMPT_CARD_TEXT = {
     OCR_PROMPT: {
       summary: '⚠️ [추출 내용 및 방법]을 이번 과제에 맞게 꼭 고쳐 주세요.',
-      help: 'AI가 스캔한 과제를 옮겨 적을 때 따르는 지침이에요. [추출 내용 및 방법]에 적은 항목이 표의 열이 되니, 과제지의 문항을 줄이지 말고 통째로 적어 주세요. 열 이름이 생기부를 쓸 때 AI에게 함께 가서, 무엇을 물었는지 알고 써요. 항목은 하나씩 "큰따옴표"로 감싸고 쉼표로 나눠 주세요. 그러면 문항 안에 쉼표가 있어도 정확히 나눠요. 학번·이름은 늘 따로 옮겨 적어요. “스프레드시트로 저장할 수 있는 표 형태로 추출한다”는 문장은 지워도 AI에게 늘 함께 보내요.',
+      help: 'AI가 스캔한 과제를 옮겨 적을 때 따르는 지침이에요. [추출 내용 및 방법]에 적은 항목이 표의 열이 되니, 과제지의 문항을 줄이지 말고 통째로 적어 주세요. 열 이름이 생기부를 쓸 때 AI에게 함께 가서, 무엇을 물었는지 알고 써요. 항목은 하나씩 "큰따옴표"로 감싸고 쉼표로 나눠 주세요. 그러면 문항 안에 쉼표가 있어도 정확히 나눠요. 학번·반·번호·이름 같은 학생 정보도 적은 그대로 열이 되고, 수동추가에서 생기부를 만들 때는 AI에게 보내지 않아요. “스프레드시트로 저장할 수 있는 표 형태로 추출한다”는 문장은 지워도 AI에게 늘 함께 보내요.',
     },
     BEHAVIOR_RECORD_PROMPT: {
       summary: '작성 스타일에 맞게 고쳐 쓸 수 있어요.',
@@ -939,12 +939,24 @@
     return (String(text || '').match(/\[\?\]/g) || []).length;
   }
 
+  // 표의 열은 추출 지침에 적은 항목 그대로다. personal은 학번·반·번호·이름처럼 학생을 알아보는 열(생기부 AI에게 보내지 않음)이다.
+  function ocrColumnsText(items) {
+    return (items || []).map(it => esc(it.name)).join(' · ');
+  }
+
+  function ocrColumnsNote(items) {
+    const personal = (items || []).filter(it => it.personal).map(it => it.name);
+    return personal.length
+      ? `<br><span class="muted small">${esc(personal.join('·'))} 열은 학생 정보라 수동추가에서 생기부를 만들 때 AI에게 보내지 않아요.</span>`
+      : '<br><span class="small">⚠️ 학번·번호·이름처럼 학생을 알아볼 열이 없어요. 필요하면 추출 지침에 "번호", "이름"처럼 적어 주세요.</span>';
+  }
+
   function ocrGuideCard() {
     return `
       <div class="card ocr-guide">
         <h2 style="margin-top:0">사용 안내</h2>
         <ol style="margin:0 0 12px;padding-left:20px;line-height:1.9">
-          <li><b>추출 지침을 반드시 이번 과제에 맞게 고치세요.</b> [추출 내용 및 방법]에 적은 항목(예: 학번, 이름, 악곡명, 느낀 점)이 표의 열이 되고, 수동추가로 보낼 때도 그대로 열이 돼요.</li>
+          <li><b>추출 지침을 반드시 이번 과제에 맞게 고치세요.</b> [추출 내용 및 방법]에 적은 항목(예: 학번, 이름, 악곡명, 느낀 점)이 적은 순서 그대로 표의 열이 되고, 수동추가로 보낼 때도 그대로 열이 돼요. 종이에 반·번호가 따로 있으면 "반", "번호", "이름"처럼 적으면 돼요.</li>
           <li>학생 과제를 <b>학생 순서대로</b> 스캔해 PDF 하나로 만드세요. 학생마다 쪽수가 달라도 괜찮아요.</li>
           <li>PDF를 고르고 <b>학생 1명당 쪽수</b>를 적으면 그 쪽수씩 학생을 나눠요. 학생마다 쪽수가 다르면 <b>[AI로 나누기]</b>를 누르세요. AI가 이름·학번을 보고 학생이 바뀌는 쪽을 찾아요.</li>
           <li>먼저 <b>[3명만 시험해 보기]</b>로 몇 명만 추출해 원본과 비교해 보세요. 잘 읽었으면 <b>[남은 학생 모두 추출]</b>을 누르세요. 이미 추출한 학생은 건너뛰어요.</li>
@@ -952,7 +964,7 @@
         </ol>
         <div class="tip" style="margin-bottom:10px"><b>💡 모델은 이렇게 고르세요.</b> 싼 모델(GPT luna, Claude haiku)은 손글씨를 잘 못 읽어요. 처음부터 <b>GPT terra</b>나 <b>Claude sonnet</b>을 쓰세요.<br>
           그래도 잘못 읽으면 추론을 low → medium으로 올리세요. 추론이 높을수록 잘 읽지만 비용이 늘고 느려져요. 특정 학생만 잘못 읽었다면 그 학생만 <b>[다시 읽기]</b>를 누르세요.</div>
-        <div class="save-warn">⚠️ 스캔한 종이에 적힌 이름·학번도 AI에게 함께 전달돼요. 수동추가로 보낸 뒤 생기부를 만들 때는 <b>내용 열만</b> AI에게 보내요.<br>
+        <div class="save-warn">⚠️ 스캔한 종이에 적힌 이름·학번도 AI에게 함께 전달돼요. 수동추가로 보낸 뒤 생기부를 만들 때는 학번·반·번호·이름 열을 빼고 <b>내용 열만</b> AI에게 보내요.<br>
           ⚠️ AI가 손글씨를 잘못 읽을 수 있어요. 특히 <b>[?] 표시</b>와 <b>확인할 점</b>이 있는 학생은 원본과 꼭 비교해 주세요.</div>
       </div>`;
   }
@@ -1033,7 +1045,7 @@
         ${catalogNote(d.catalog, d.savedModel || d.model)}
         ${!modelSaved ? '<div class="help" role="status">바꾼 모델을 저장한 뒤 추출해 주세요.</div>' : ''}
         <div class="help" style="margin-bottom:10px">${columnsFresh
-          ? `표의 열: <b>${['학번', '이름'].concat(d.items.map(it => it.name)).map(esc).join(' · ')}</b> <span class="muted">(추출 지침에서 읽었어요)</span>`
+          ? `표의 열: <b>${ocrColumnsText(d.items)}</b> <span class="muted">(추출 지침에서 읽었어요)</span>${ocrColumnsNote(d.items)}`
           : '추출을 시작하면 추출 지침에서 표의 열을 먼저 읽어 보여 드려요.'}</div>
         ${needsEdit ? '<div class="save-warn" style="margin-bottom:10px">⚠️ 추출 지침을 아직 과제에 맞게 고치지 않았어요. 위 추출 지침의 [추출 내용 및 방법]을 고치고 저장해 주세요.</div>' : ''}
         ${d.layoutMismatch ? '<div class="save-warn" style="margin-bottom:10px">⚠️ 이미 추출한 결과의 열이 추출 지침의 항목과 달라요. 아래 [결과 모두 지우기]를 누른 뒤 다시 추출해 주세요.</div>' : ''}
@@ -1052,18 +1064,23 @@
 
   function ocrRowValue(r) {
     const edit = S.ocrEdits[r.row];
-    return edit || { studentId: r.studentId, name: r.name, answers: r.answers };
+    return edit || { answers: r.answers };
   }
 
   function ocrRowCard(r) {
     const edit = S.ocrEdits[r.row];
     const v = ocrRowValue(r);
     const names = Object.keys(r.answers);
+    const personalSet = new Set((S.ocr.items || []).filter(it => it.personal).map(it => it.name));
+    const personal = names.filter(n => personalSet.has(n));
+    const content = names.filter(n => !personalSet.has(n));
     const unread = names.reduce((sum, n) => sum + ocrUnreadableCount(v.answers[n]), 0);
     const running = S.ocrRun && S.ocrRun.running;
+    const info = n => `
+          <label class="field"><span>${esc(n)}</span><input class="ocr-edit" data-id="${r.row}" data-field="answer" data-item="${esc(n)}" value="${esc(v.answers[n] || '')}" style="width:120px"></label>`;
     const field = n => `
         <label class="field" style="margin-top:6px"><span>${esc(n)}</span>
-          <textarea class="ocr-edit" data-id="${r.row}" data-field="answer" data-item="${esc(n)}" rows="${names.length > 1 ? 4 : 6}" placeholder="학생이 쓴 내용">${esc(v.answers[n] || '')}</textarea></label>`;
+          <textarea class="ocr-edit" data-id="${r.row}" data-field="answer" data-item="${esc(n)}" rows="${content.length > 1 ? 4 : 6}" placeholder="학생이 쓴 내용">${esc(v.answers[n] || '')}</textarea></label>`;
     return `
       <div class="record">
         <div class="row between">
@@ -1074,11 +1091,9 @@
             ${running ? '' : toolDeleteButton('ocr-delete', '삭제', r.row)}
           </div>
         </div>
-        <div class="row" style="margin-top:8px">
-          <label class="field"><span>학번</span><input class="ocr-edit" data-id="${r.row}" data-field="studentId" value="${esc(v.studentId)}" style="width:120px"></label>
-          <label class="field grow"><span>이름</span><input class="ocr-edit" data-id="${r.row}" data-field="name" value="${esc(v.name)}"></label>
-        </div>
-        ${names.map(field).join('')}
+        ${personal.length ? `<div class="row" style="margin-top:8px;flex-wrap:wrap">${personal.map(info).join('')}
+        </div>` : ''}
+        ${content.map(field).join('')}
         ${r.note ? `<div class="caution">${esc(r.note)}</div>` : ''}
         <div class="row" style="justify-content:flex-end;margin-top:6px">
           <button class="btn primary" data-action="ocr-save" data-id="${r.row}" ${edit && !S.ocr.layoutMismatch ? '' : 'disabled'}>고친 내용 저장</button>
@@ -1098,7 +1113,7 @@
       ${running ? '' : `<div class="row" style="justify-content:flex-end;margin-bottom:8px">${resetAllButton('ocr-reset-all')}</div>`}
       ${busyNote()}
       ${ocrGuideCard()}
-      <div class="save-warn" style="margin-bottom:12px;font-size:14px">⚠️ <b>추출 지침을 반드시 과제에 맞게 고쳐 주세요.</b> 아래 지침의 [추출 내용 및 방법]에 학번·이름과 추출할 항목을 쉼표로 나눠 적으면, 그 항목이 표의 열이 되고 수동추가로도 그대로 넘어가요.</div>
+      <div class="save-warn" style="margin-bottom:12px;font-size:14px">⚠️ <b>추출 지침을 반드시 과제에 맞게 고쳐 주세요.</b> 아래 지침의 [추출 내용 및 방법]에 학번·이름(또는 반·번호·이름)과 추출할 항목을 쉼표로 나눠 적으면, 적은 그대로 표의 열이 되고 수동추가로도 그대로 넘어가요.</div>
       ${promptCard('OCR_PROMPT', '추출 지침 (과제에 맞게 고치기)')}
       ${ocrFileCard(d)}
       ${d.rows.length ? `
@@ -1140,7 +1155,7 @@
       const result = await call('uiOcrPrepareColumns', { model: S.ocr.model });
       S.ocr.items = result.items;
       S.ocr.columnsPrompt = result.prompt;
-      columns = ['학번', '이름'].concat(result.items.map(it => it.name)).join(' · ');
+      columns = result.items.map(it => it.name).join(' · ');
     });
     return columns;
   }
@@ -2292,11 +2307,9 @@
       const r = findOcrRow(el.dataset.id);
       if (!r) return true;
       const base = ocrRowValue(r);
-      const edit = { studentId: base.studentId, name: base.name, answers: Object.assign({}, base.answers) };
-      if (el.dataset.field === 'answer') edit.answers[el.dataset.item] = el.value;
-      else edit[el.dataset.field] = el.value;
-      const same = edit.studentId === r.studentId && edit.name === r.name &&
-        Object.keys(r.answers).every(n => (edit.answers[n] || '') === (r.answers[n] || ''));
+      const edit = { answers: Object.assign({}, base.answers) };
+      edit.answers[el.dataset.item] = el.value;
+      const same = Object.keys(r.answers).every(n => (edit.answers[n] || '') === (r.answers[n] || ''));
       if (same) delete S.ocrEdits[r.row]; else S.ocrEdits[r.row] = edit;
       const btn = document.querySelector(`[data-action="ocr-save"][data-id="${r.row}"]`);
       if (btn) btn.disabled = same;
